@@ -6,7 +6,7 @@ on:
       mode:
         description: Inspect App Store status or build and upload FitJoy
         type: choice
-        options: [inspect, build, prepare, pricing, rights, screenshots, submit]
+        options: [inspect, build, prepare, pricing, rights, screenshots, submit, widget-setup]
         default: inspect
 
 permissions:
@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Tutty-Lab/FitJoy
-          ref: 9aab0f8d0cabb354f874380bfa316f602e06fd86
+          ref: 31b973e6a5c76761acac243e9a1b84df312845d0
       - name: Inspect FitJoy App Store status
         if: inputs.mode == 'inspect' || inputs.mode == 'prepare'
         id: asc
@@ -72,6 +72,15 @@ jobs:
         run: |
           python3 -m pip install --quiet --break-system-packages 'pyjwt[crypto]==2.10.1'
           if [[ "$RELEASE_MODE" == "rights" ]]; then python3 scripts/asc_submit.py --prepare-only; else python3 scripts/asc_submit.py; fi
+      - name: Prepare widget bundle identifiers
+        if: inputs.mode == 'widget-setup'
+        env:
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 -m pip install --quiet --break-system-packages 'pyjwt[crypto]==2.10.1'
+          python3 scripts/asc_widget_setup.py
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: inputs.mode == 'build'
         with:
