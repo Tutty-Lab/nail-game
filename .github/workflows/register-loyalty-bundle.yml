@@ -1,0 +1,57 @@
+name: Register Timmo Loyalty iOS identifier
+on: workflow_dispatch
+permissions: {}
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Find or register de.timmo.loyalty with Apple
+        shell: ruby {0}
+        env:
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          require "openssl"
+          require "base64"
+          require "json"
+          require "net/http"
+
+          def encode(value)
+            Base64.urlsafe_encode64(value, padding: false)
+          end
+          now = Time.now.to_i
+          header = {alg: "ES256", kid: ENV.fetch("ASC_KEY_ID"), typ: "JWT"}
+          claims = {iss: ENV.fetch("ASC_ISSUER_ID"), aud: "appstoreconnect-v1", iat: now - 30, exp: now + 300}
+          payload = [header, claims].map { |v| encode(v.to_json) }.join(".")
+          key = OpenSSL::PKey.read(ENV.fetch("ASC_API_KEY_P8"))
+          integers = OpenSSL::ASN1.decode(key.sign("SHA256", payload)).value
+          signature = integers.map { |i| i.value.to_s(2).rjust(32, "\0") }.join
+          token = "#{payload}.#{encode(signature)}"
+
+          endpoint = URI("https://api.appstoreconnect.apple.com/v1/bundleIds")
+          call = lambda do |uri, body = nil|
+            req = body ? Net::HTTP::Post.new(uri) : Net::HTTP::Get.new(uri)
+            req["Authorization"] = "Bearer #{token}"
+            if body
+              req["Content-Type"] = "application/json"
+              req.body = body.to_json
+            end
+            res = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(req) }
+            abort "Apple API returned HTTP #{res.code}" unless res.is_a?(Net::HTTPSuccess)
+            JSON.parse(res.body).fetch("data")
+          end
+          lookup = lambda do |identifier|
+            uri = endpoint.dup
+            uri.query = URI.encode_www_form("filter[identifier]" => identifier, "filter[platform]" => "IOS")
+            call.call(uri).find { |b| b.dig("attributes", "identifier") == identifier }
+          end
+          abort "FitJoy identifier not visible to this key" unless lookup.call("com.tuttylab.fitjoy")
+          identifier = "de.timmo.loyalty"
+          unless lookup.call(identifier)
+            call.call(endpoint, {data: {type: "bundleIds", attributes: {platform: "IOS", identifier: identifier, name: "Timmo Loyalty"}}})
+          end
+          bundle = lookup.call(identifier)
+          abort "Loyalty identifier not verified" unless bundle
+          puts "Verified #{identifier}, Apple bundle resource ID #{bundle.fetch('id')}"
