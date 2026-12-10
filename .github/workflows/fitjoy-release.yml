@@ -71,7 +71,53 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           python3 -m pip install --quiet --break-system-packages 'pyjwt[crypto]==2.10.1'
-          if [[ "$RELEASE_MODE" == "rights" ]]; then python3 scripts/asc_submit.py --prepare-only; else python3 scripts/asc_submit.py; fi
+          if [[ "$RELEASE_MODE" == "rights" ]]; then python3 scripts/asc_submit.py --prepare-only; exit; fi
+          PYTHONPATH=scripts python3 - <<'PY'
+          from ios_ci_signing import api,token
+          import time
+          app='6836089248'
+          def call(method,path,data=None):
+              return api(method,path,token(),data) if data else api(method,path,token())
+          v, = [v for v in call('GET',f'/apps/{app}/appStoreVersions?filter[platform]=IOS')['data'] if v['attributes']['versionString']=='1.0']
+          assert v['attributes']['appStoreState'] in ('WAITING_FOR_REVIEW','REJECTED','PREPARE_FOR_SUBMISSION','DEVELOPER_REJECTED')
+          for attempt in range(30):
+              builds=call('GET',f'/builds?filter[app]={app}&filter[version]=381')['data']
+              if builds and builds[0]['attributes']['processingState']=='VALID': break
+              if builds and builds[0]['attributes']['processingState'] in ('INVALID','FAILED'): raise RuntimeError('Apple rejected binary processing')
+              time.sleep(20)
+          else: raise RuntimeError('Build processing incomplete')
+          build,=builds
+          vid=v['id']
+          if v['attributes']['appStoreState']=='WAITING_FOR_REVIEW':
+              reviews=call('GET',f'/apps/{app}/reviewSubmissions?filter[platform]=IOS')['data']
+              old,=[r for r in reviews if r['attributes']['state']=='WAITING_FOR_REVIEW']
+              rid=old['id']
+              item,=call('GET',f'/reviewSubmissions/{rid}/items?include=appStoreVersion')['data']
+              assert item['relationships']['appStoreVersion']['data']['id']==vid
+              call('PATCH',f'/reviewSubmissions/{rid}',{'data':{'type':'reviewSubmissions','id':rid,'attributes':{'canceled':True}}})
+              for _ in range(40):
+                  state=call('GET',f'/appStoreVersions/{vid}')['data']['attributes']['appStoreState']
+                  if state in ('DEVELOPER_REJECTED','PREPARE_FOR_SUBMISSION'): break
+                  time.sleep(5)
+              else: raise RuntimeError('Waiting for prior submission withdrawal')
+          call('PATCH',f'/appStoreVersions/{vid}/relationships/build',{'data':{'type':'builds','id':build['id']}})
+          assert call('GET',f'/appStoreVersions/{vid}/build')['data']['id']==build['id']
+          reviews=call('GET',f'/apps/{app}/reviewSubmissions?filter[platform]=IOS')['data']
+          eligible=[r for r in reviews if r['attributes']['state'] in ('UNRESOLVED_ISSUES','READY_FOR_REVIEW')]
+          if eligible: r,=eligible
+          else: r=call('POST','/reviewSubmissions',{'data':{'type':'reviewSubmissions','attributes':{'platform':'IOS'},'relationships':{'app':{'data':{'type':'apps','id':app}}}}})['data']
+          rid=r['id']
+          items=call('GET',f'/reviewSubmissions/{rid}/items?include=appStoreVersion')['data']
+          if items:
+              item,=items
+              assert item['relationships']['appStoreVersion']['data']['id']==vid
+              if item['attributes']['state']=='REJECTED':
+                  call('PATCH','/reviewSubmissionItems/'+item['id'],{'data':{'type':'reviewSubmissionItems','id':item['id'],'attributes':{'resolved':True}}})
+          else:
+              call('POST','/reviewSubmissionItems',{'data':{'type':'reviewSubmissionItems','relationships':{'reviewSubmission':{'data':{'type':'reviewSubmissions','id':rid}},'appStoreVersion':{'data':{'type':'appStoreVersions','id':vid}}}}})
+          call('PATCH',f'/reviewSubmissions/{rid}',{'data':{'type':'reviewSubmissions','id':rid,'attributes':{'submitted':True}}})
+          print('Build 381 review state:',call('GET',f'/reviewSubmissions/{rid}')['data']['attributes']['state'])
+          PY
       - name: Prepare widget bundle identifiers
         if: inputs.mode == 'widget-setup'
         env:
