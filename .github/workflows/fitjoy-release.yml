@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Tutty-Lab/FitJoy
-          ref: 8e9085b14ce9a90bdd7bfc58907402c9992ca7c5
+          ref: cd92e5d85ada4596aeb6351e6b9109a0b578f71f
       - name: Inspect FitJoy App Store status
         if: inputs.mode == 'inspect' || inputs.mode == 'prepare'
         id: asc
